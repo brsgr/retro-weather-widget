@@ -36,21 +36,32 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
         CoroutineScope(Dispatchers.Main).launch {
             // First, try to get saved location (set by user in app)
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val autoUpdateLocation = prefs.getBoolean(PREF_AUTO_UPDATE_LOCATION, false)
             val savedLat = prefs.getFloat(PREF_LAST_LAT, Float.NaN)
             val savedLon = prefs.getFloat(PREF_LAST_LON, Float.NaN)
 
             var location: Coordinates? = null
 
-            // Use saved location if available
-            if (!savedLat.isNaN() && !savedLon.isNaN()) {
+            // If auto-update location is enabled, always try GPS first
+            if (autoUpdateLocation) {
+                location = LocationService.getCurrentLocation(context)
+                if (location != null) {
+                    Log.d(TAG, "Auto-update: got GPS location: ${location.latitude}, ${location.longitude}")
+                    saveLocation(context, location)
+                } else {
+                    Log.d(TAG, "Auto-update: GPS failed, falling back to saved location")
+                }
+            }
+
+            // Fall back to saved location if we don't have one yet
+            if (location == null && !savedLat.isNaN() && !savedLon.isNaN()) {
                 location = Coordinates(savedLat.toDouble(), savedLon.toDouble())
                 Log.d(TAG, "Using saved location: ${location.latitude}, ${location.longitude}")
-            } else {
-                // Fall back to GPS location if no saved location
+            } else if (location == null) {
+                // No saved location either, try GPS as last resort
                 location = LocationService.getCurrentLocation(context)
                 if (location != null) {
                     Log.d(TAG, "Got GPS location: ${location.latitude}, ${location.longitude}")
-                    // Save this GPS location for future use
                     saveLocation(context, location)
                 }
             }
@@ -287,6 +298,7 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
         private const val PREFS_NAME = "WeatherWidgetPrefs"
         private const val PREF_LAST_LAT = "last_latitude"
         private const val PREF_LAST_LON = "last_longitude"
+        private const val PREF_AUTO_UPDATE_LOCATION = "auto_update_location"
         private const val PREF_CACHED_TEMP = "cached_temperature"
         private const val PREF_CACHED_WEATHER_CODE = "cached_weather_code"
     }

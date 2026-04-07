@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val PREFS_NAME = "WeatherWidgetPrefs"
     private val PREF_LAST_LAT = "last_latitude"
     private val PREF_LAST_LON = "last_longitude"
+    private val PREF_AUTO_UPDATE_LOCATION = "auto_update_location"
 
     companion object {
         private const val LOCATION_PERMISSION_REQUEST_CODE = 1001
@@ -66,6 +67,20 @@ class MainActivity : FlutterActivity() {
                         } else {
                             result.error("LOCATION_ERROR", "Failed to get location", null)
                         }
+                    }
+                }
+                "getAutoUpdateLocation" -> {
+                    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    result.success(prefs.getBoolean(PREF_AUTO_UPDATE_LOCATION, false))
+                }
+                "setAutoUpdateLocation" -> {
+                    val enabled = call.argument<Boolean>("enabled")
+                    if (enabled != null) {
+                        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        prefs.edit().putBoolean(PREF_AUTO_UPDATE_LOCATION, enabled).apply()
+                        result.success(enabled)
+                    } else {
+                        result.error("INVALID_ARGS", "enabled parameter is required", null)
                     }
                 }
                 "setLocation" -> {

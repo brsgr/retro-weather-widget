@@ -164,6 +164,7 @@ class _MyHomePageState extends State<MyHomePage> {
   double? _longitude;
   bool _isLoading = false;
   String? _errorMessage;
+  bool _autoUpdateLocation = false;
 
   final TextEditingController _latController = TextEditingController();
   final TextEditingController _lonController = TextEditingController();
@@ -172,6 +173,7 @@ class _MyHomePageState extends State<MyHomePage> {
   void initState() {
     super.initState();
     _loadLocation();
+    _loadAutoUpdateLocation();
   }
 
   @override
@@ -207,6 +209,32 @@ class _MyHomePageState extends State<MyHomePage> {
       setState(() {
         _isLoading = false;
         _errorMessage = 'Failed to load location: ${e.message}';
+      });
+    }
+  }
+
+  Future<void> _loadAutoUpdateLocation() async {
+    try {
+      final result = await platform.invokeMethod('getAutoUpdateLocation');
+      setState(() {
+        _autoUpdateLocation = result ?? false;
+      });
+    } on PlatformException {
+      // Ignore - default to false
+    }
+  }
+
+  Future<void> _setAutoUpdateLocation(bool enabled) async {
+    try {
+      await platform.invokeMethod('setAutoUpdateLocation', {
+        'enabled': enabled,
+      });
+      setState(() {
+        _autoUpdateLocation = enabled;
+      });
+    } on PlatformException catch (e) {
+      setState(() {
+        _errorMessage = 'Failed to update setting: ${e.message}';
       });
     }
   }
@@ -408,6 +436,29 @@ class _MyHomePageState extends State<MyHomePage> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF262626),
                 foregroundColor: const Color(0xFFFFAE00),
+              ),
+            ),
+
+            const SizedBox(height: 24),
+
+            // Auto-update location setting
+            Card(
+              child: SwitchListTile(
+                title: const Text(
+                  'Auto-update location',
+                  style: TextStyle(fontFamily: 'CustomFont'),
+                ),
+                subtitle: const Text(
+                  'Refresh GPS location on every weather update',
+                  style: TextStyle(
+                    fontFamily: 'CustomFont',
+                    fontSize: 12,
+                    color: Colors.grey,
+                  ),
+                ),
+                value: _autoUpdateLocation,
+                onChanged: _setAutoUpdateLocation,
+                activeColor: const Color(0xFFFFAE00),
               ),
             ),
 
