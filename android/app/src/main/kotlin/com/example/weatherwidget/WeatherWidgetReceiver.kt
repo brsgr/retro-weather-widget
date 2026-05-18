@@ -9,6 +9,11 @@ import android.content.Intent
 import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,10 +33,50 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
         fetchAndUpdateWeather(context, appWidgetManager, appWidgetIds)
     }
 
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_WIDGET_CLICK) {
+            handleWidgetClick(context, intent)
+        }
+    }
+
+    private fun handleWidgetClick(context: Context, intent: Intent) {
+        // Launch Google Weather first so the user's tap feels instant; the
+        // refresh happens in the background.
+        val location = if (intent.hasExtra(EXTRA_LATITUDE) && intent.hasExtra(EXTRA_LONGITUDE)) {
+            Coordinates(
+                    intent.getDoubleExtra(EXTRA_LATITUDE, 0.0),
+                    intent.getDoubleExtra(EXTRA_LONGITUDE, 0.0)
+            )
+        } else {
+            null
+        }
+
+        try {
+            context.startActivity(buildGoogleWeatherIntent(location))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to launch Google Weather", e)
+        }
+
+        val appWidgetManager = AppWidgetManager.getInstance(context)
+        val componentName = ComponentName(context, WeatherWidgetReceiver::class.java)
+        val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
+        if (appWidgetIds.isNotEmpty()) {
+            Log.d(TAG, "Widget tapped - triggering hard refresh using saved location")
+            fetchAndUpdateWeather(
+                    context,
+                    appWidgetManager,
+                    appWidgetIds,
+                    useSavedLocationOnly = true
+            )
+        }
+    }
+
     private fun fetchAndUpdateWeather(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetIds: IntArray
+            appWidgetIds: IntArray,
+            useSavedLocationOnly: Boolean = false
     ) {
         CoroutineScope(Dispatchers.Main).launch {
             // First, try to get saved location (set by user in app)
@@ -42,8 +87,9 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
 
             var location: Coordinates? = null
 
-            // If auto-update location is enabled, always try GPS first
-            if (autoUpdateLocation) {
+            // If auto-update location is enabled, always try GPS first (unless
+            // the caller asked us to stick to the saved location, e.g. on tap).
+            if (!useSavedLocationOnly && autoUpdateLocation) {
                 location = LocationService.getCurrentLocation(context)
                 if (location != null) {
                     Log.d(TAG, "Auto-update: got GPS location: ${location.latitude}, ${location.longitude}")
@@ -57,7 +103,7 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
             if (location == null && !savedLat.isNaN() && !savedLon.isNaN()) {
                 location = Coordinates(savedLat.toDouble(), savedLon.toDouble())
                 Log.d(TAG, "Using saved location: ${location.latitude}, ${location.longitude}")
-            } else if (location == null) {
+            } else if (location == null && !useSavedLocationOnly) {
                 // No saved location either, try GPS as last resort
                 location = LocationService.getCurrentLocation(context)
                 if (location != null) {
@@ -119,6 +165,12 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
                         updateWidgetWithError(context, appWidgetManager, appWidgetId, "Weather error")
                     }
                 }
+
+                // Whether or not we had cached data, schedule a one-shot retry
+                // that fires as soon as the network reconnects. Without this,
+                // the warning sign can stay stuck on the widget until the next
+                // 30-minute poll even after the device is back online.
+                scheduleReconnectWork(context)
             }
         }
     }
@@ -178,9 +230,10 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
             views.setViewVisibility(R.id.warning_icon, View.GONE)
         }
 
-        // Set up click listener to open Google Weather
-        val pendingIntent = createGoogleWeatherIntent(context, location)
-        views.setOnClickPendingIntent(R.id.widget_container, pendingIntent)
+        views.setOnClickPendingIntent(
+                R.id.widget_container,
+                createWidgetClickIntent(context, appWidgetId, location)
+        )
 
         appWidgetManager.updateAppWidget(appWidgetId, views)
     }
@@ -226,42 +279,66 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
                     null
                 }
 
-        val pendingIntent =
-                if (location != null) {
-                    createGoogleWeatherIntent(context, location)
-                } else {
-                    createGoogleWeatherIntent(context, null)
-                }
-
-        views.setOnClickPendingIntent(R.id.widget_container, pendingIntent)
+        views.setOnClickPendingIntent(
+                R.id.widget_container,
+                createWidgetClickIntent(context, appWidgetId, location)
+        )
 
         appWidgetManager.updateAppWidget(appWidgetId, views)
     }
 
-    private fun createGoogleWeatherIntent(context: Context, location: Coordinates?): PendingIntent {
-        // Try to open Google Weather app
-        val intent =
-                Intent().apply {
-                    component =
-                            ComponentName(
-                                    "com.google.android.googlequicksearchbox",
-                                    "com.google.android.apps.search.weather.WeatherExportedActivity"
-                            )
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-
-                    // If we have location, try to pass it (though Google Weather may not use it)
-                    location?.let {
-                        putExtra("latitude", it.latitude)
-                        putExtra("longitude", it.longitude)
-                    }
-                }
-
-        return PendingIntent.getActivity(
+    private fun createWidgetClickIntent(
+            context: Context,
+            appWidgetId: Int,
+            location: Coordinates?
+    ): PendingIntent {
+        val intent = Intent(context, WeatherWidgetReceiver::class.java).apply {
+            action = ACTION_WIDGET_CLICK
+            location?.let {
+                putExtra(EXTRA_LATITUDE, it.latitude)
+                putExtra(EXTRA_LONGITUDE, it.longitude)
+            }
+        }
+        // Use the widget id as the request code so each widget instance gets a
+        // distinct PendingIntent (otherwise FLAG_UPDATE_CURRENT would clobber
+        // extras across instances).
+        return PendingIntent.getBroadcast(
                 context,
-                0,
+                appWidgetId,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    private fun buildGoogleWeatherIntent(location: Coordinates?): Intent {
+        return Intent().apply {
+            component =
+                    ComponentName(
+                            "com.google.android.googlequicksearchbox",
+                            "com.google.android.apps.search.weather.WeatherExportedActivity"
+                    )
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            location?.let {
+                putExtra("latitude", it.latitude)
+                putExtra("longitude", it.longitude)
+            }
+        }
+    }
+
+    private fun scheduleReconnectWork(context: Context) {
+        val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+        val reconnectWork = OneTimeWorkRequestBuilder<WeatherUpdateWorker>()
+                .setConstraints(constraints)
+                .build()
+        WorkManager.getInstance(context)
+                .enqueueUniqueWork(
+                        RECONNECT_WORK_NAME,
+                        ExistingWorkPolicy.REPLACE,
+                        reconnectWork
+                )
+        Log.d(TAG, "Scheduled reconnect work for when network is available")
     }
 
     private fun saveLocation(context: Context, location: Coordinates) {
@@ -301,5 +378,15 @@ class WeatherWidgetReceiver : AppWidgetProvider() {
         private const val PREF_AUTO_UPDATE_LOCATION = "auto_update_location"
         private const val PREF_CACHED_TEMP = "cached_temperature"
         private const val PREF_CACHED_WEATHER_CODE = "cached_weather_code"
+
+        // Must match the action declared in AndroidManifest.xml's intent-filter
+        // for this receiver.
+        private const val ACTION_WIDGET_CLICK = "com.example.weatherwidget.WIDGET_CLICKED"
+        private const val EXTRA_LATITUDE = "latitude"
+        private const val EXTRA_LONGITUDE = "longitude"
+
+        // Must match WeatherUpdateWorker.RECONNECT_WORK_NAME so the two
+        // schedulers de-duplicate against the same unique-work slot.
+        private const val RECONNECT_WORK_NAME = "weather_reconnect_work"
     }
 }
